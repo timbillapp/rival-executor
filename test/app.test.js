@@ -95,3 +95,52 @@ test("job endpoint returns a validated structured patch", async () => {
   assert.equal(data.applied, false);
   assert.equal(data.changes[0].path, "src/App.js");
 });
+
+test("job endpoint repairs a provider response that is not valid JSON", async () => {
+  let providerCalls = 0;
+  const fakeProvider = async () => {
+    providerCalls += 1;
+    const content = providerCalls === 1
+      ? "Here is the change: update src/App.js to use the new title."
+      : JSON.stringify({
+        summary: "Updated the title.",
+        changes: [{
+          path: "src/App.js",
+          action: "update",
+          content: "export default function App(){return 'Repaired title'}",
+        }],
+        verification: [],
+      });
+    return new Response(JSON.stringify({
+      model: "test-model",
+      choices: [{ message: { content } }],
+    }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const baseUrl = await start({
+    env: {
+      WORKER_SHARED_SECRET: "test-secret",
+      QUATARLY_API_KEY: "test-provider-key",
+    },
+    fetchImpl: fakeProvider,
+  });
+  const response = await fetch(`${baseUrl}/v1/jobs`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Worker-Secret": "test-secret",
+    },
+    body: JSON.stringify({
+      message: "Change the title",
+      files: [{ path: "src/App.js", content: "export default function App(){}" }],
+    }),
+  });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.success, true);
+  assert.equal(data.changes[0].content.includes("Repaired title"), true);
+  assert.equal(providerCalls, 2);
+});

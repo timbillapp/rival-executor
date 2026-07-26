@@ -277,10 +277,61 @@ async function generatePatch({ body, env, fetchImpl }) {
     throw error;
   }
 
-  const providerContent = contentText(
+  let providerContent = contentText(
     providerData?.choices?.[0]?.message?.content,
   );
-  const result = parseJsonObject(providerContent);
+  let result = parseJsonObject(providerContent);
+  if (!result && providerContent) {
+    const repairController = new AbortController();
+    const repairTimeout = setTimeout(() => repairController.abort(), 45_000);
+    let repairResponse;
+    try {
+      repairResponse = await fetchImpl(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: "system",
+              content: [
+                "Convert the supplied patch into strict valid JSON.",
+                "Return only the JSON object, with no Markdown fences or commentary.",
+                "Preserve complete file contents and use this shape:",
+                '{"summary":"short summary","changes":[{"path":"relative/path","action":"create|update|delete","content":"complete file content or null for delete"}],"verification":["step"]}',
+              ].join("\n"),
+            },
+            {
+              role: "user",
+              content: providerContent.slice(0, 45_000),
+            },
+          ],
+          temperature: 0,
+          max_tokens: 8_000,
+        }),
+        signal: repairController.signal,
+      });
+    } finally {
+      clearTimeout(repairTimeout);
+    }
+
+    if (repairResponse.ok) {
+      let repairData = {};
+      try {
+        repairData = await repairResponse.json();
+      } catch {
+        // The structured error below handles an invalid repair response.
+      }
+      providerContent = contentText(
+        repairData?.choices?.[0]?.message?.content,
+      );
+      result = parseJsonObject(providerContent);
+      if (repairData.model) providerData.model = repairData.model;
+    }
+  }
   if (!result) {
     const error = new Error("provider_invalid_patch");
     error.status = 502;
