@@ -144,3 +144,56 @@ test("job endpoint repairs a provider response that is not valid JSON", async ()
   assert.equal(data.changes[0].content.includes("Repaired title"), true);
   assert.equal(providerCalls, 2);
 });
+
+test("job endpoint accepts a forced Quatarly tool call", async () => {
+  const fakeProvider = async () =>
+    new Response(JSON.stringify({
+      model: "test-model",
+      choices: [{
+        message: {
+          content: null,
+          tool_calls: [{
+            type: "function",
+            function: {
+              name: "submit_patch",
+              arguments: JSON.stringify({
+                summary: "Updated through a tool call.",
+                changes: [{
+                  path: "src/App.js",
+                  action: "update",
+                  content: "export default function App(){return 'Tool result'}",
+                }],
+                verification: [],
+              }),
+            },
+          }],
+        },
+      }],
+    }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  const baseUrl = await start({
+    env: {
+      WORKER_SHARED_SECRET: "test-secret",
+      QUATARLY_API_KEY: "test-provider-key",
+    },
+    fetchImpl: fakeProvider,
+  });
+  const response = await fetch(`${baseUrl}/v1/jobs`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Worker-Secret": "test-secret",
+    },
+    body: JSON.stringify({
+      message: "Change the title",
+      files: [{ path: "src/App.js", content: "export default function App(){}" }],
+    }),
+  });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.success, true);
+  assert.equal(data.changes[0].content.includes("Tool result"), true);
+});

@@ -178,6 +178,19 @@ function parseJsonObject(text) {
   return null;
 }
 
+function toolPatchResult(message) {
+  if (!message || typeof message !== "object" || !Array.isArray(message.tool_calls)) {
+    return null;
+  }
+  const call = message.tool_calls.find((item) =>
+    item &&
+    typeof item === "object" &&
+    item.function?.name === "submit_patch" &&
+    typeof item.function?.arguments === "string"
+  );
+  return call ? parseJsonObject(call.function.arguments) : null;
+}
+
 function normalizeChanges(value, existingPaths) {
   if (!Array.isArray(value)) return [];
   const changes = [];
@@ -234,6 +247,39 @@ async function generatePatch({ body, env, fetchImpl }) {
     "Do not modify secret files, credential files, .env files, or .git.",
     "Do not claim that you executed or deployed the patch.",
   ].join("\n");
+  const patchTool = {
+    type: "function",
+    function: {
+      name: "submit_patch",
+      description: "Return the complete structured code patch.",
+      parameters: {
+        type: "object",
+        required: ["summary", "changes", "verification"],
+        properties: {
+          summary: { type: "string" },
+          changes: {
+            type: "array",
+            items: {
+              type: "object",
+              required: ["path", "action", "content"],
+              properties: {
+                path: { type: "string" },
+                action: {
+                  type: "string",
+                  enum: ["create", "update", "delete"],
+                },
+                content: { type: ["string", "null"] },
+              },
+            },
+          },
+          verification: {
+            type: "array",
+            items: { type: "string" },
+          },
+        },
+      },
+    },
+  };
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 75_000);
@@ -256,6 +302,11 @@ async function generatePatch({ body, env, fetchImpl }) {
         ],
         temperature: 0.1,
         max_tokens: 8_000,
+        tools: [patchTool],
+        tool_choice: {
+          type: "function",
+          function: { name: "submit_patch" },
+        },
       }),
       signal: controller.signal,
     });
@@ -277,10 +328,10 @@ async function generatePatch({ body, env, fetchImpl }) {
     throw error;
   }
 
-  let providerContent = contentText(
-    providerData?.choices?.[0]?.message?.content,
-  );
-  let result = parseJsonObject(providerContent);
+  const responseMessage = providerData?.choices?.[0]?.message;
+  let providerContent = contentText(responseMessage?.content);
+  let result = toolPatchResult(responseMessage) ||
+    parseJsonObject(providerContent);
   if (!result && providerContent) {
     const repairController = new AbortController();
     const repairTimeout = setTimeout(() => repairController.abort(), 45_000);
